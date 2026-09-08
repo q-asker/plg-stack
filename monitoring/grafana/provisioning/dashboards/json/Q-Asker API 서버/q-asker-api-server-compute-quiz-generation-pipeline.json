@@ -1885,6 +1885,104 @@
             ]
         },
         {
+            "datasource": {
+                "type": "prometheus",
+                "uid": "PBFA97CFB590B2093"
+            },
+            "id": 117,
+            "type": "timeseries",
+            "title": "Vertex API 1호출 완수시간 — call-timeout 300s 대비",
+            "description": "Vertex 호출 1건이 끝나기까지의 소요. 세션 단위 지표(gemini.request.total.duration, resilience4j calls_seconds)와 달리 HTTP 왕복 1건이라 gemini-http.call-timeout(300s)과 같은 축이다.\n· 청크 생성: gemini.chunk.call.duration — 청크 시작 → 스트림 종료. chunk_index 0은 캐시 미스 시 PDF 동봉분을 포함한다.\n· 품질 검증 / ESSAY 채점: 각 서비스가 chatModel.call() 직후 기록.\n빨간 선 300s = call-timeout(절대 상한, 넘으면 성공이 아니라 timeout 실패로 변환). 주황 150s = read-timeout(무음 갭 컷) — 연속 수신 중이면 리셋되므로 상한이 아니라 참고선이다.\n재생성·컨텍스트 캐시 생성 호출은 아직 계측되지 않아 여기 없다.",
+            "gridPos": {
+                "h": 8,
+                "w": 24,
+                "x": 0,
+                "y": 118
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "custom": {
+                        "drawStyle": "line",
+                        "fillOpacity": 10,
+                        "gradientMode": "none",
+                        "lineInterpolation": "smooth",
+                        "lineWidth": 2,
+                        "pointSize": 5,
+                        "showPoints": "never",
+                        "spanNulls": false,
+                        "thresholdsStyle": {
+                            "mode": "line"
+                        }
+                    },
+                    "unit": "s",
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            {
+                                "color": "green",
+                                "value": null
+                            },
+                            {
+                                "color": "orange",
+                                "value": 150
+                            },
+                            {
+                                "color": "red",
+                                "value": 300
+                            }
+                        ]
+                    }
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "calcs": [
+                        "mean",
+                        "max"
+                    ],
+                    "displayMode": "table",
+                    "placement": "bottom"
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "PBFA97CFB590B2093"
+                    },
+                    "expr": "max by (chunk_index) (gemini_chunk_call_duration_seconds_max{application=\"q-asker-api\"})",
+                    "legendFormat": "청크 생성 #{{chunk_index}}",
+                    "refId": "A"
+                },
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "PBFA97CFB590B2093"
+                    },
+                    "expr": "max(gemini_verify_duration_seconds_max{application=\"q-asker-api\"})",
+                    "legendFormat": "품질 검증",
+                    "refId": "B"
+                },
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "PBFA97CFB590B2093"
+                    },
+                    "expr": "max(gemini_grading_duration_seconds_max{application=\"q-asker-api\"})",
+                    "legendFormat": "ESSAY 채점",
+                    "refId": "C"
+                }
+            ]
+        },
+        {
             "collapsed": false,
             "gridPos": {
                 "h": 1,
@@ -2965,7 +3063,7 @@
                 "h": 1,
                 "w": 24,
                 "x": 0,
-                "y": 118
+                "y": 126
             },
             "id": 110,
             "panels": [],
@@ -3000,7 +3098,7 @@
                 "h": 5,
                 "w": 6,
                 "x": 0,
-                "y": 119
+                "y": 127
             },
             "id": 111,
             "options": {
@@ -3067,7 +3165,7 @@
                 "h": 5,
                 "w": 6,
                 "x": 6,
-                "y": 119
+                "y": 127
             },
             "id": 112,
             "options": {
@@ -3134,7 +3232,7 @@
                 "h": 5,
                 "w": 6,
                 "x": 12,
-                "y": 119
+                "y": 127
             },
             "id": 113,
             "options": {
@@ -3201,7 +3299,7 @@
                 "h": 5,
                 "w": 6,
                 "x": 18,
-                "y": 119
+                "y": 127
             },
             "id": 114,
             "options": {
@@ -3295,7 +3393,7 @@
                 "h": 8,
                 "w": 12,
                 "x": 0,
-                "y": 124
+                "y": 132
             },
             "id": 115,
             "options": {
@@ -3363,7 +3461,7 @@
                 "h": 8,
                 "w": 12,
                 "x": 12,
-                "y": 124
+                "y": 132
             },
             "id": 116,
             "options": {
