@@ -195,7 +195,7 @@
           },
           "options": {
             "mode": "markdown",
-            "content": "### 옵션 2: `slow-call` 비활성 — 타임아웃을 단일 실패 모수로\n\n**결정** — slow-call 감지를 끄고, 병리적 느림을 타임아웃 계층이 실패로 변환해 **실패율 경로 하나로 집계**한다.\n\n**타임아웃 3계층** (ai-setting.yml): connect 10s(연결 실패) · read 150s(무음 갭 컷) · **call 300s(절대 총 시한)** → 모두 GeminiInfraException(실패)으로 변환.\n\n**왜 뺐나**\n- call-timeout 300s가 절대 상한 → 성공은 ≤300s만 가능(**관측 최대 274.3s · 마진 ~26s**) → '느린 성공' 밴드가 사실상 없음(300s 넘으면 실패로 변환)\n- 그 띠 호출은 어차피 성공(사용자는 결과 받음) → 이걸로 열면 성공 중 서비스로 타 사용자 차단(과잉 반응)\n- 심한 느림은 read/call-timeout이 실패로 변환 → 실패율 경로가 처리 → slow는 **중복**\n- 리트머스 '느린 성공이 빠른 실패보다 나쁜가?' → **아니오** (고지연이 정상 · 폴백 없음)\n\n**구현** — Resilience4j엔 비활성 플래그가 없고 slowCallRateThreshold는 [1,100]만 허용 → slow-duration을 도달불가 센티널 **9999s**로 둬 무력화."
+            "content": "### 옵션 2: `slow-call` 비활성 — 타임아웃을 단일 실패 모수로\n\n**결정** — slow-call 감지를 끄고, 병리적 느림을 타임아웃 계층이 실패로 변환해 **실패율 경로 하나로 집계**한다.\n\n**서킷이 재는 '한 호출'** — `@CircuitBreaker`는 `AIServerAdapter.streamRequest`에 붙고 그 안에서 `generateQuiz`가 끝날 때까지 머문다. HTTP 호출 1건이 아니라 **생성 세션 전체**다. 아래 패널의 값이 곧 세션 소요다.\n\n**두 층위의 시한을 구분한다**\n- **HTTP 호출 1건** (ai-setting.yml `gemini-http`): connect 10s(연결 실패) · read 150s(무음 갭 컷) · **call 300s(절대 총 시한)** → 모두 GeminiInfraException(실패)으로 변환\n- **세션 전체**: 청크 2회 600s + 검증 꼬리 300s + 보류 재생성 300s = **1200s** (`q-asker.sse.timeout-ms`와 같은 산식) · **관측 최대 971s**(2026-09-04)\n\n**왜 뺐나**\n- 세션 소요는 100s~1200s로 폭이 넓고 문서 크기·문항 수에 지배됨 → 이 분포 위에 단일 slow 임계를 놓으면 정상 롱테일을 자르거나(오탐) 아무것도 못 잡거나(무의미) 둘 중 하나\n- 느린 세션도 결국 성공(사용자는 결과를 받음) → 이걸로 열면 성공 중 서비스로 타 사용자 차단(과잉 반응)\n- 심한 느림은 read/call-timeout이 실패로 변환 → 실패율 경로가 처리 → slow는 **중복**\n- 리트머스 '느린 성공이 빠른 실패보다 나쁜가?' → **아니오** (고지연이 정상 · 폴백 없음)\n\n**구현** — Resilience4j엔 비활성 플래그가 없고 slowCallRateThreshold는 [1,100]만 허용 → slow-duration을 도달불가 센티널 **9999s**(≫ 세션 상한 1200s)로 둬 무력화."
           }
         },
         {
@@ -205,8 +205,8 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "title": "관측 최대 성공 호출 소요 274.3s — call-timeout 300s 아래(마진 ~26s) · '느린 성공' 밴드 없음",
-          "description": "장애가 아닌 정상 '성공' 호출 중 가장 오래 걸린 소요(초). 관측 최대 274.3s가 call-timeout(300s) 아래(마진 ~26s) → 300s 넘으면 성공이 아니라 실패(timeout)로 변환돼 '느린 성공' 밴드가 없음 → slow 판정 비활성. 주황(290) 접근 시 마진 경고, 빨강(300=call-timeout)에 성공이 닿으면 그 위는 전부 실패로 잘림을 뜻함.",
+          "title": "관측 최대 성공 세션 소요 — 서킷의 '한 호출' = 생성 세션 전체 (세션 상한 1200s)",
+          "description": "서킷이 재는 '한 호출'은 HTTP 호출 1건이 아니라 생성 세션 전체다(@CircuitBreaker가 AIServerAdapter.streamRequest에 붙고 그 안에서 generateQuiz가 끝날 때까지 머문다). 세션 직렬 상한은 청크 2회 600s + 검증 꼬리 300s + 보류 재생성 300s = 1200s이며 q-asker.sse.timeout-ms와 같은 산식이다. 관측 최대 971s(2026-09-04). 주황(900)은 옛 emitter 시한, 빨강(1200)은 현행 세션 상한 — 여기에 닿으면 SSE가 먼저 끊긴다. HTTP 호출 1건의 상한(call-timeout 300s)은 이 패널이 아니라 퀴즈 생성 대시보드의 gemini.chunk.call.duration으로 본다.",
           "gridPos": {
             "x": 0,
             "y": 21,
@@ -226,11 +226,11 @@
                   },
                   {
                     "color": "orange",
-                    "value": 290
+                    "value": 900
                   },
                   {
                     "color": "red",
-                    "value": 300
+                    "value": 1200
                   }
                 ]
               }
