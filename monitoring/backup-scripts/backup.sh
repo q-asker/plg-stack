@@ -318,8 +318,17 @@ current_schedule_label() {
 check_storage_threshold() {
     log INFO "===== 저장소 사용량 확인 ====="
 
-    STORAGE_USAGE_BYTES="$(get_total_usage_bytes "$USAGE_OCI_PROFILE" "$BUCKET" || echo 0)"
-    [[ -z "$STORAGE_USAGE_BYTES" ]] && STORAGE_USAGE_BYTES=0
+    # approximateSize는 직전 업로드·삭제를 늦게 반영하므로 이 버킷은 객체 크기를 직접 합산한다.
+    # 어느 한쪽이라도 조회에 실패하면 0(조회 실패)으로 둔다.
+    local others own
+    others="$(get_other_buckets_usage_bytes "$USAGE_OCI_PROFILE" "$BUCKET")" || others=""
+    own="$(get_bucket_usage_bytes "$WRITER" "$BUCKET")" || own=0
+    if [[ -n "$others" ]] && (( own > 0 )); then
+        STORAGE_USAGE_BYTES=$(( others + own ))
+    else
+        log WARN "사용량 조회 실패 — 임계 판정 불가"
+        STORAGE_USAGE_BYTES=0
+    fi
 
     STORAGE_USAGE_RATIO="$(awk -v u="$STORAGE_USAGE_BYTES" -v l="$BACKUP_FREE_LIMIT_BYTES" \
         'BEGIN { if (l > 0) printf "%.4f", u/l; else print "0" }')"
