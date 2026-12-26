@@ -296,7 +296,7 @@ retention_cleanup() {
 }
 
 # ═══════════════════════════════════════════════════════════
-# ⑧ 복원용 유틸 (restore.sh / archive-monthly.sh 공용)
+# ⑧ 복원용 유틸 (restore.sh)
 # ═══════════════════════════════════════════════════════════
 
 # health_poll <url> <max_attempts> <sleep_sec>
@@ -380,6 +380,86 @@ get_total_usage_bytes() {
 
     [[ "$total" =~ ^[0-9]+$ ]] || total=0
     echo "$total"
+}
+
+# get_other_buckets_usage_bytes <usage_profile> <own_bucket>
+#   stdout: own_bucket을 뺀 나머지 버킷의 approximateSize 합(bytes).
+#   하나라도 조회에 실패하면 return 1 (과소 집계로 상한을 넘기지 않기 위함).
+get_other_buckets_usage_bytes() {
+    local profile="$1" own_bucket="$2"
+    local comp names name size total=0
+
+    comp="$(_oci_call "$profile" os bucket get --bucket-name "$own_bucket" --output json \
+        | jq -er '.data."compartment-id"')" || return 1
+    names="$(_oci_call "$profile" os bucket list --compartment-id "$comp" --all --output json \
+        | jq -er '.data[].name')" || return 1
+
+    while IFS= read -r name; do
+        [[ "$name" == "$own_bucket" ]] && continue
+        size="$(_oci_call "$profile" os bucket get --bucket-name "$name" --fields approximateSize \
+            --output json </dev/null | jq -er '.data."approximate-size"')" || return 1
+        total=$(( total + size ))
+    done <<< "$names"
+    echo "$total"
+}
+
+# ensure_capacity <writer_profile> <usage_profile> <bucket> <new_bytes> <cap_bytes> <min_keep> <dry_run>
+#   업로드 전에 호출. (전 버킷 합산 + new_bytes)가 cap_bytes 이하가 될 때까지
+#   prometheus/·loki/ 백업을 오래된 것부터 삭제한다.
+#   - 스토어별 최신 min_keep개는 지우지 않는다.
+#   - monthly-archive/·quarantine/·다른 버킷은 지우지 않는다.
+#   - 그래도 넘치거나 사용량을 확인할 수 없으면 아무것도 지우지 않고 return 1 (호출자는 업로드하지 않는다).
+ensure_capacity() {
+    local writer="$1" usage_profile="$2" bucket="$3" new_bytes="$4" cap="$5" min_keep="$6" dry_run="$7"
+    local others raw objects own victim key size
+    local victims=()
+
+    if ! others="$(get_other_buckets_usage_bytes "$usage_profile" "$bucket")"; then
+        log ERROR "상한 확인 실패: 다른 버킷 사용량 조회 불가 (프로필 ${usage_profile})"
+        return 1
+    fi
+    # approximateSize는 직전 업로드·삭제를 늦게 반영하므로 이 버킷은 객체 크기를 직접 합산한다.
+    if ! raw="$(_oci_call "$writer" os object list --bucket-name "$bucket" --all \
+        --fields name,size --output json)"; then
+        log ERROR "상한 확인 실패: ${bucket} 객체 목록 조회 불가"
+        return 1
+    fi
+    [[ -n "$raw" ]] || raw='{"data":[]}'   # 빈 버킷이면 CLI가 아무것도 출력하지 않는다
+    objects="$(jq -c '[.data[]? | {name, size}]' <<< "$raw")" || return 1
+
+    while :; do
+        own="$(jq '[.[].size] | add // 0' <<< "$objects")" || return 1
+        if (( others + own + new_bytes <= cap )); then
+            break
+        fi
+
+        victim="$(jq -r --argjson keep "$min_keep" '
+            [.[] | select(.name | test("^(prometheus|loki)/[0-9]{8}-[0-9]{4}-"))]
+            | group_by(.name | split("/")[0])
+            | map(sort_by(.name) | .[:([length - $keep, 0] | max)])
+            | add // []
+            | sort_by(.name | split("/")[1]) | .[0] // empty
+            | "\(.name)\t\(.size)"' <<< "$objects")" || return 1
+        if [[ -z "$victim" ]]; then
+            log ERROR "상한 초과: 최소 보관분만 남겨도 $(( others + own + new_bytes )) / ${cap} bytes (삭제 없음)"
+            return 1
+        fi
+        victims+=("$victim")
+        key="${victim%%$'\t'*}"
+        objects="$(jq -c --arg k "$key" 'map(select(.name != $k))' <<< "$objects")" || return 1
+    done
+
+    # 상한을 맞출 수 있다고 확인된 뒤에만 지운다.
+    for victim in ${victims[@]+"${victims[@]}"}; do
+        IFS=$'\t' read -r key size <<< "$victim"
+        if (( dry_run )); then
+            log WARN "[DRY-RUN] 상한 정리 대상: ${key} (${size}B)"
+        else
+            log INFO "상한 정리: ${key} (${size}B)"
+            delete_object "$writer" "$bucket" "$key" || return 1
+        fi
+    done
+    log INFO "상한 확인 OK: 업로드 후 $(( others + own + new_bytes )) / ${cap} bytes"
 }
 
 # ═══════════════════════════════════════════════════════════

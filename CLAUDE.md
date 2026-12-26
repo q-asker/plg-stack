@@ -19,7 +19,7 @@
 | **백업 저장소** | OCI Object Storage | Always Free | Prometheus/Loki 백업 tarball (버킷 `qasker-monitoring-backup`) + MySQL L2 덤프 (버킷 `qasker-mysql-backup`) |
 | **배포/오케스트레이션** | Docker | 24.x+ | 컨테이너 런타임 |
 | | Docker Compose | 2.x+ | 다중 서비스 오케스트레이션 |
-| **스케줄러** | 호스트 cron + systemd timer | Ubuntu 기본 | cron: 매일 KST 03:00 백업·매월 1일 05:00 아카이브 (CRON_TZ=Asia/Seoul) / systemd: MySQL L2 백업 6시간 주기 |
+| **스케줄러** | 호스트 cron + systemd timer | Ubuntu 기본 | cron: 매일 KST 03:00 백업 (CRON_TZ=Asia/Seoul) / systemd: MySQL L2 백업 6시간 주기 |
 | **인프라** | OCI Always Free | — | 3개 ARM 인스턴스 + 관리형 MySQL |
 
 ## 명령어 (Scripts)
@@ -189,7 +189,6 @@ plg-stack/
 │   ├── backup-scripts/          ← 백업·복구 관련 일체 (spec 001)
 │   │   ├── backup.sh            ← 매일 KST 03:00 자동 백업 진입점
 │   │   ├── restore.sh           ← 재해 복구 진입점 (부분 복원 지원)
-│   │   ├── archive-monthly.sh   ← 매월 1일 KST 05:00 월간 아카이브
 │   │   ├── restore-local.sh     ← 로컬 Docker Prometheus 복원 (분석용)
 │   │   ├── gameday.sh           ← 분기 GameDay 복구 리허설
 │   │   ├── lib/

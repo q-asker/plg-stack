@@ -330,93 +330,29 @@ done
 
 ---
 
-## 7-B. 월간 아카이브 (옛날 로그 장기 보존)
+## 7-B. 월간 아카이브 (`monthly-archive/`)
 
-Prometheus/Loki 자체가 180일 retention이라 그보다 오래된 데이터는 매일 백업에도 담기지 않는다. 옛날 로그를 장기 보존하려면 **매월 대표본 하나만 별도 접두사에 영구 보관**한다.
+Prometheus/Loki 백업은 매번 최근 180일 전체를 담는다. `monthly-archive/`에는 최신 백업의 180일 창에서 벗어난 기간을 담은 스냅샷만 둔다. 새 아카이브는 만들지 않는다 — 한 벌이 5 GB를 넘어 무료 20 GB 안에서 계속 쌓을 수 없다.
 
-### 7-B.0 아카이브 대상 상세
+- `202609-{prometheus,loki}.tar.gz` (약 3.0 GB): 2026-09-29까지의 데이터 (Prometheus 2026-04-22부터, Loki 2026-06-16부터)
+- 버킷 lifecycle과 backup.sh의 상한 정리(§9.2) 모두 `monthly-archive/*`를 지우지 않는다. 삭제는 운영자가 직접 한다.
 
-**매월 1일 KST 05:00에 아카이브되는 것은 다음 2개 객체입니다.**
-
-| 원본 위치 (Standard tier) | 아카이브 위치 (Standard tier, 영구 보존) |
-|---------------------------|-------------------------------|
-| `prometheus/YYYYMMDD-HHMM-prometheus.tar.gz` | `monthly-archive/YYYYMM-prometheus.tar.gz` |
-| `loki/YYYYMMDD-HHMM-loki.tar.gz` | `monthly-archive/YYYYMM-loki.tar.gz` |
-
-- 2개 객체 합계 **약 1 GiB/월** (Prom 927 MiB + Loki 117 MiB)
-- 파일명은 원본 timestamp 대신 `YYYYMM` 태그로 단순화 (예: `202607-prometheus.tar.gz`)
-- 원본 timestamp는 그 달의 **마지막 백업 시점**이 자동 선택됨 (`list_available_snapshots`에서 `YYYYMM-*`로 시작하는 것 중 최신)
-
-**각 아카이브 파일이 담고 있는 데이터 범위**:
-
-| 아카이브 | tar.gz 안의 실제 데이터 범위 |
-|----------|-------------------------------|
-| `202606-*.tar.gz` (2026-06 마지막 백업) | 2025-12 말 ~ 2026-06 말 (약 180일) |
-| `202607-*.tar.gz` (2026-07 마지막 백업) | 2026-01 말 ~ 2026-07 말 |
-| `202608-*.tar.gz` (2026-08 마지막 백업) | 2026-02 말 ~ 2026-08 말 |
-
-**옛날 로그 유지 원리**: full backup의 특성상 각 아카이브 파일에 그 시점까지의 최대 180일치가 담긴다. 오래된 시점의 아카이브 파일을 삭제하지 않으면 **그 시점의 데이터가 무기한 살아있다**. 예를 들어 2025-12 데이터를 5년 후에도 조회하려면 `202606-*` 파일만 있으면 됨.
-
-**실행 예시** (2026-08-01 KST 05:00):
-1. YYYY_MM = `202607`
-2. `prometheus/`에서 `20260731-*` 중 최신 조회 → 예: `20260731-0300`
-3. READER로 원본 다운로드 → WRITER로 `monthly-archive/202607-<store>.tar.gz` 업로드 (Standard 유지)
-4. Slack SUCCESS 알림 발송
-
-### 7-B.1 자동 실행
-
-- 스크립트: `monitoring/backup-scripts/archive-monthly.sh`
-- cron: 매월 1일 KST 05:00 (`/etc/cron.d/q-asker-backup`)
-- 동작: 전월 마지막 백업 2개(prom+loki tar.gz)를 READER 다운로드 → WRITER로 `monthly-archive/YYYYMM-<store>.tar.gz` 업로드 (Standard 유지, lifecycle 제외로 영구 보존)
-
-### 7-B.2 저장 크기 · 정책
-
-- 매월 2개 객체 ≈ 1 GiB (Prom 927 MiB + Loki 117 MiB)
-- **자동 삭제 없음** (Terraform lifecycle에서 `monthly-archive/*` 제외)
-- backup.sh의 2단계 임계 알림(80%/90%)이 저장소 압박 감지 시 알림 → 운영자 수동 정리 (아래 7-B.4)
-
-### 7-B.3 아카이브 상태 확인
-
-```bash
-# 모든 월간 아카이브 목록 + tier
-oci --profile BACKUP_MON_READER os object list \
-  -bn qasker-monitoring-backup --prefix "monthly-archive/" --all \
-  | jq -r '.data[] | "\(."storage-tier")  \(."time-created" | .[:10])  \(.name)"' \
-  | sort
-```
-
-### 7-B.4 오래된 아카이브 수동 정리 (임계 알림 발생 시)
-
-```bash
-# 가장 오래된 아카이브부터 삭제 (예: 2년 이상 된 것)
-CUTOFF_YM=$(TZ=Asia/Seoul date --date='24 months ago' +%Y%m)
-
-for KEY in $(oci --profile BACKUP_MON_READER os object list \
-              -bn qasker-monitoring-backup --prefix "monthly-archive/" --all \
-              | jq -r '.data[].name' \
-              | awk -F'/' '{ split($2, a, "-"); if (a[1] < "'$CUTOFF_YM'") print $0 }'); do
-    echo "삭제 예정: $KEY"
-    # 실제 삭제는 수동 확인 후:
-    # oci --profile BACKUP_MON_WRITER os object delete -bn qasker-monitoring-backup --name "$KEY" --force
-done
-```
-
-### 7-B.5 옛날 아카이브 복원
+### 7-B.1 아카이브 복원
 
 `monthly-archive/*`는 Standard tier이므로 **retrieval 없이 즉시 다운로드** 가능하다.
 파일명 규칙만 `restore.sh`가 기대하는 `store/YYYYMMDD-HHMM-store.*`와 달라(월 태그 `YYYYMM`),
 수동으로 내려받아 격리 컨테이너에서 tar-x + Prometheus로 확인한다.
 
 ```bash
-# 예: 2026-06 아카이브 다운로드
+# 예: 2026-09 아카이브 다운로드
 oci --profile BACKUP_MON_READER os object get \
   -bn qasker-monitoring-backup \
-  --name "monthly-archive/202606-prometheus.tar.gz" \
-  --file /tmp/202606-prometheus.tar.gz
+  --name "monthly-archive/202609-prometheus.tar.gz" \
+  --file /tmp/202609-prometheus.tar.gz
 ```
 
 > 참고: 이 시스템은 **Archive tier를 사용하지 않는다.** 데일리 백업은 Standard로 7일 보존 후
-> 삭제되고, 월간 아카이브도 Standard로 영구 보존된다. 무료 20GB는 Standard+Archive 합산이라
+> 삭제되고, 월간 아카이브도 Standard에 둔다. 무료 20GB는 Standard+Archive 합산이라
 > Archive 전환은 비용 이득이 없고 복원 지연만 커지기 때문. (retrieval 대기 절차 불필요)
 
 ---
@@ -491,6 +427,11 @@ oci --profile BACKUP_MON_READER os object list \
   | jq '[.data[].size] | add'
 ```
 
+**상한 정리**: backup.sh는 업로드 직전 전 버킷 합산을 `BACKUP_STORAGE_CAP_BYTES`(기본 18 GB) 이하로 맞춘다.
+`prometheus/`·`loki/` 백업을 오래된 것부터 지우고, 스토어별 최신 `BACKUP_MIN_KEEP`개(기본 1)는 남긴다.
+그래도 넘치면 아무것도 지우지 않고 업로드를 건너뛴 뒤 `storage-cap` ERROR를 보낸다 — 이때는 `monthly-archive/` 정리(§7-B)나 유료 전환을 판단한다.
+지울 대상은 `backup.sh --dry-run` 로그의 `상한 정리 대상`에서 미리 볼 수 있다.
+
 대응 옵션:
 1. **백업 주기 늘리기(개발자 판단 레버)**: PLG 백업 빈도를 낮춰 발자국 증가를 늦춘다.
    관측 데이터라 RPO 여유가 크다(운영 데이터 MySQL은 6h 유지). `/etc/cron.d/q-asker-backup`에서:
@@ -501,7 +442,7 @@ oci --profile BACKUP_MON_READER os object list \
    sudo systemctl restart cron
    ```
    되돌릴 땐 다시 `0 3 * * *`로. (보관일 자체를 줄이는 `--retention-days`도 있으나, 복구 깊이가 줄어 비권장)
-2. **정상 성장**: 오래된 월간 아카이브 정리(§7-B.4) 또는 유료 전환 판단 (무료 20GB는 Standard+Archive 합산이라 Archive 전환은 이득 없음)
+2. **정상 성장**: 월간 아카이브 정리(§7-B) 또는 유료 전환 판단 (무료 20GB는 Standard+Archive 합산이라 Archive 전환은 이득 없음)
 3. **retention 미동작**: `/var/log/q-asker-backup.log`에서 retention_cleanup 로그 확인
 4. **테스트 잔여물**: GameDay/디버깅 산출물 삭제
 

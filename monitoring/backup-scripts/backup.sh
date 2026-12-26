@@ -12,6 +12,7 @@
 # 흐름:
 #   1) .env 로드 + 필수 검증
 #   2) --target 별 handler 호출 (독립 시도, 하나 실패해도 다른 것 계속)
+#      업로드 직전 ensure_capacity가 전 버킷 합산을 상한 이하로 맞춘다
 #   3) retention_cleanup (FR-008): 7일 초과 객체 자동 삭제
 #   4) 저장소 사용량 2단계 임계 알림 (80% 조기 / 90% 임박, FR-013)
 #   5) textfile collector 메트릭 갱신 (FR-010, T5에서 활성화됨)
@@ -100,6 +101,10 @@ declare -A STORE_STATUS STORE_SIZE STORE_DURATION STORE_DOWNTIME
 BACKUP_FREE_LIMIT_BYTES="${BACKUP_FREE_LIMIT_BYTES:-20000000000}"  # 20 GB (OCI 무료 한도, 전 버킷 합산)
 # 총량 조회 전용 프로필: 'read buckets' 권한(버킷 목록+approximateSize). BACKUP_* 스코프로는 불가.
 USAGE_OCI_PROFILE="${USAGE_OCI_PROFILE:-BACKUP_USAGE_READER}"
+# 업로드 상한: 업로드 후 총량이 이 값을 넘지 않도록 오래된 백업부터 정리한다(ensure_capacity).
+# 무료 한도와의 차이 2 GB는 PLG 백업 사이에 쌓이는 MySQL 백업 몫이다.
+BACKUP_STORAGE_CAP_BYTES="${BACKUP_STORAGE_CAP_BYTES:-18000000000}"
+BACKUP_MIN_KEEP="${BACKUP_MIN_KEEP:-1}"   # 상한 정리가 남겨 두는 스토어별 최신 백업 수
 STORAGE_WARN_RATIO="0.80"   # 조기 경고 (여유 축소 — 백업 주기 늘리기 검토)
 STORAGE_CRIT_RATIO="0.90"   # 임박 경고 (즉시 조치)
 STORAGE_USAGE_BYTES=0
@@ -149,6 +154,14 @@ backup_prometheus() {
 
     # 3) upload
     key="prometheus/${TIMESTAMP}-prometheus.tar.gz"
+
+    if ! ensure_capacity "$WRITER" "$USAGE_OCI_PROFILE" "$BUCKET" "$size" \
+        "$BACKUP_STORAGE_CAP_BYTES" "$BACKUP_MIN_KEEP" "$DRY_RUN"; then
+        log ERROR "Prometheus 업로드 중단: 저장소 상한 (${key})"
+        notify_slack ERROR "storage-cap" "저장소 상한 ${BACKUP_STORAGE_CAP_BYTES} bytes를 지킬 수 없어 업로드하지 않음: ${key}"
+        rm -rf "$snap_dir"; rm -f "$tar_file"
+        return 1
+    fi
 
     if (( DRY_RUN )); then
         log WARN "[DRY-RUN] upload 스킵: ${key}"
@@ -243,6 +256,14 @@ backup_loki() {
 
     # 4) upload
     key="loki/${TIMESTAMP}-loki.tar.gz"
+
+    if ! ensure_capacity "$WRITER" "$USAGE_OCI_PROFILE" "$BUCKET" "$size" \
+        "$BACKUP_STORAGE_CAP_BYTES" "$BACKUP_MIN_KEEP" "$DRY_RUN"; then
+        log ERROR "Loki 업로드 중단: 저장소 상한 (${key})"
+        notify_slack ERROR "storage-cap" "저장소 상한 ${BACKUP_STORAGE_CAP_BYTES} bytes를 지킬 수 없어 업로드하지 않음: ${key}"
+        rm -rf "$stage_dir"; rm -f "$tar_file"
+        return 1
+    fi
 
     if (( DRY_RUN )); then
         log WARN "[DRY-RUN] upload 스킵: ${key}"
